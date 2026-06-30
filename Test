@@ -1,0 +1,73 @@
+import { metro, commands, storage } from "@revenge-mod/vpatcher";
+
+// 1. Grab Discord's internal clipboard and user store modules via Metro
+const Clipboard = metro.findByProps("setString", "getString");
+const UserStore = metro.findByProps("getUser", "getUsers");
+// This module handles fetching users from Discord's API if they aren't cached locally
+const UserFetchModule = metro.findByProps("getUser", "fetchProfile");
+
+export default {
+    onLoad: () => {
+        // 2. Register the /getid slash command
+        commands.registerCommand({
+            name: "getid",
+            description: "Get a user's ID by their username (copies to clipboard)",
+            options: [
+                {
+                    name: "username",
+                    description: "The exact username (lowercase, e.g., 'wumpus')",
+                    type: 3, // Type 3 is a STRING input
+                    required: true
+                }
+            ],
+            execute: async (args, ctx) => {
+                const usernameInput = args[0].value.toLowerCase().trim();
+                
+                try {
+                    // Check local cache first to save an API request
+                    let targetUser = Object.values(UserStore.getUsers()).find(
+                        (u: any) => u?.username?.toLowerCase() === usernameInput
+                    );
+
+                    // If not cached, force Discord to look them up via API
+                    if (!targetUser) {
+                        // This search requires the user profile/search endpoint fetcher
+                        targetUser = await UserFetchModule.fetchProfile(usernameInput).then(
+                            (res: any) => res?.user
+                        ).catch(() => null);
+                    }
+
+                    // Fallback search check if the profile payload structures differ slightly
+                    if (!targetUser) {
+                        targetUser = await UserFetchModule.getUser(usernameInput).catch(() => null);
+                    }
+
+                    if (!targetUser || !targetUser.id) {
+                        return {
+                            content: `❌ Could not find a user with the username: **${usernameInput}**.`
+                        };
+                    }
+
+                    // 3. Copy the Snowflake ID to the phone clipboard
+                    Clipboard.setString(targetUser.id);
+
+                    // 4. Return an ephemeral feedback message
+                    return {
+                        content: `✅ **Found User:** ${targetUser.username}#${targetUser.discriminator || '0'}\n🆔 **ID:** \`${targetUser.id}\` *(Copied to clipboard!)*`
+                    };
+
+                } catch (error) {
+                    return {
+                        content: `⚠️ An error occurred while fetching the user ID: ${error.message}`
+                    };
+                }
+            }
+        });
+    },
+
+    onUnload: () => {
+        // Clean up registered commands when uninstalled/toggled off
+        commands.unregisterCommand("getid");
+    }
+};
+
